@@ -1,0 +1,8 @@
+build/
+assets/
+third_party/
+*.apk
+*.keystore
+gen/
+.avd/
+*.log
