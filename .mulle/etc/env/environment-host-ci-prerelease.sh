@@ -1,22 +1,4 @@
 #
-# mulle-freetype nodetype: ${MULLE__FREETYPE_NODETYPE:-tar}
-#
-export MULLE__FREETYPE_NODETYPE="git"
-
-
-#
-# mulle-freetype url: ${MULLE__FREETYPE_URL:-https://github.com/MulleUI/mulle-freetype/archive/${MULLE_TAG}.tar.gz}
-#
-export MULLE__FREETYPE_URL="https://github.com/MulleUI/mulle-freetype.git"
-
-
-#
-# mulle-freetype branch: ${MULLE__FREETYPE_BRANCH}
-#
-export MULLE__FREETYPE_BRANCH="prerelease"
-
-
-#
 # freetype nodetype: ${FREETYPE_NODETYPE:-tar}
 #
 export FREETYPE_NODETYPE="git"
@@ -32,5 +14,23 @@ export FREETYPE_URL="https://github.com/MulleUI/freetype.git"
 # freetype branch: ${FREETYPE_BRANCH}
 #
 export FREETYPE_BRANCH="prerelease"
+
+
+#
+# mulle-freetype nodetype: ${MULLE__FREETYPE_NODETYPE:-tar}
+#
+export MULLE__FREETYPE_NODETYPE="git"
+
+
+#
+# mulle-freetype url: ${MULLE__FREETYPE_URL:-https://github.com/MulleUI/mulle-freetype/archive/${MULLE_TAG}.tar.gz}
+#
+export MULLE__FREETYPE_URL="https://github.com/MulleUI/mulle-freetype.git"
+
+
+#
+# mulle-freetype branch: ${MULLE__FREETYPE_BRANCH}
+#
+export MULLE__FREETYPE_BRANCH="prerelease"
 
 
