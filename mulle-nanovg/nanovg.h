@@ -76,6 +76,7 @@ struct NVGpaint {
 	int image;
 	int clearType;
 	int isEmoji;
+	int gradientImage;   // 1D LUT texture for multi stop gradients, 0 if unused
 };
 typedef struct NVGpaint NVGpaint;
 
@@ -588,6 +589,24 @@ MULLE__NANOVG_GLOBAL
 NVGpaint nvgImagePattern(NVGcontext* ctx, float ox, float oy, float ex, float ey,
 						 float angle, int image, float alpha);
 
+// Creates a gradient lookup table image for multi stop gradients. colors and
+// stops must have nstops entries, stops must be sorted ascending and cover the
+// range 0.0 to 1.0. The LUT is a width x 1 premultiplied image, which is
+// sampled with linear filtering and clamped at the ends.
+// Returns an image handle, which is deleted with nvgDeleteImage().
+MULLE__NANOVG_GLOBAL
+int nvgCreateGradientLUT(NVGcontext* ctx, const NVGcolor* colors, const float* stops,
+						 int nstops, int width);
+
+// Creates and returns a linear gradient with any number of color stops, taken
+// from a LUT image created by nvgCreateGradientLUT(). Parameters (sx,sy)-(ex,ey)
+// specify the start and end coordinates like nvgLinearGradient does.
+// The gradient is transformed by the current transform when it is passed to
+// nvgFillPaint() or nvgStrokePaint().
+MULLE__NANOVG_GLOBAL
+NVGpaint nvgLinearGradientLUT(NVGcontext* ctx, float sx, float sy, float ex, float ey,
+							  int lutImage);
+
 //
 // Scissoring
 //
@@ -611,6 +630,15 @@ void nvgIntersectScissor(NVGcontext* ctx, float x, float y, float w, float h);
 // Reset and disables scissoring.
 MULLE__NANOVG_GLOBAL
 void nvgResetScissor(NVGcontext* ctx);
+
+//
+// Path clipping
+//
+// Clips subsequent drawing to the current path. The path is filled without
+// anti aliasing into a mask texture, so the clip can be any shape. The mask
+// lives until the end of the frame, nvgSave and nvgRestore restore it.
+void nvgClipPath(NVGcontext* ctx);
+void nvgResetClipPath(NVGcontext* ctx);
 
 //
 // Paths
@@ -941,6 +969,9 @@ enum NVGtexture {
 struct NVGscissor {
 	float xform[6];
 	float extent[2];
+	// 0: no path clip, otherwise the image id of the clip mask texture.
+	// The mask is in viewport pixels and is sampled by the fill shader.
+	int clipImage;
 };
 typedef struct NVGscissor NVGscissor;
 
@@ -988,6 +1019,9 @@ struct NVGparams {
 	void (*renderFill)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, const float* bounds, const NVGpath* paths, int npaths);
 	void (*renderStroke)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, float strokeWidth, const NVGpath* paths, int npaths);
 	void (*renderTriangles)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe);
+	// Optional. Renders the fill of the paths into a viewport sized mask
+	// texture without anti aliasing. When NULL, nvgClipPath does nothing.
+	void (*renderClipMask)(void* uptr, int image, int previous, const float* bounds, const NVGpath* paths, int npaths);
 	void (*renderDelete)(void* uptr);
 // @mulle-nanovg@ >>
 	int (*renderDefineTexture)(void* uptr, int w, int h, int type, int flags, void *texture);

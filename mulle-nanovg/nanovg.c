@@ -205,6 +205,9 @@ struct NVGcontext {
 	int nstates;
 	NVGframe       *frame;           // top of the pushed frames, NULL when none
 	int             nframes;
+	int            *clipImages;      // mask textures created this frame
+	int             nclipImages;
+	int             cclipImages;
 	NVGpathStore   *currentPathStore;
 	FILE *trace;
 	char *traceName;
@@ -747,8 +750,41 @@ void nvgDeleteInternal(NVGcontext* ctx)
 	if (ctx->params.renderDelete != NULL)
 		ctx->params.renderDelete(ctx->params.userPtr);
 
+	free( ctx->clipImages);
 	free(ctx);
 }
+
+// Path clip masks are per frame, because every nvgBeginFrame resets the
+// clip state. They have to outlive the deferred draw calls, so they are only
+// deleted at the end of the frame.
+static void nvg__addClipImage(NVGcontext* ctx, int image)
+{
+	int   n;
+	int  *images;
+
+	if (ctx->nclipImages + 1 > ctx->cclipImages) {
+		n = ctx->nclipImages + 8 + ctx->cclipImages / 2;
+		images = (int*) realloc(ctx->clipImages, sizeof(int) * n);
+		if (images == NULL) {
+			nvgDeleteImage(ctx, image);
+			return;
+		}
+		ctx->clipImages = images;
+		ctx->cclipImages = n;
+	}
+	ctx->clipImages[ctx->nclipImages++] = image;
+}
+
+
+static void nvg__deleteClipImages(NVGcontext* ctx)
+{
+	int  i;
+
+	for (i = 0; i < ctx->nclipImages; i++)
+		nvgDeleteImage(ctx, ctx->clipImages[i]);
+	ctx->nclipImages = 0;
+}
+
 
 void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio)
 {
@@ -823,6 +859,8 @@ void nvgEndFrame(NVGcontext* ctx)
 	NOT_AVAILABLE_IN_FONT_CONTEXT( ctx);
 	NOT_AVAILABLE_IN_PATH_CONTEXT( ctx);
 	ctx->params.renderFlush(ctx->params.userPtr);
+
+	nvg__deleteClipImages(ctx);
 
 	for( k = 0; k < 2; k++)
 	{
@@ -1792,6 +1830,159 @@ NVGpaint nvgImagePattern(NVGcontext* ctx,
 	return p;
 }
 
+//
+// Multi stop gradients
+//
+// The color stops are baked into a 1D image, which the gradient shader samples.
+// This keeps the shader free of stop tables and works on every GLES version.
+//
+static void   nvg__gradientPremultiply( float *dst, NVGcolor color)
+{
+   dst[ 0] = color.r * color.a;
+   dst[ 1] = color.g * color.a;
+   dst[ 2] = color.b * color.a;
+   dst[ 3] = color.a;
+}
+
+
+static void   nvg__gradientMix( float *dst, const float *a, const float *b, float f)
+{
+   int   i;
+
+   for( i = 0; i < 4; i++)
+      dst[ i] = a[ i] + (b[ i] - a[ i]) * f;
+}
+
+
+static void   nvg__gradientStore( unsigned char *dst, const float *rgba)
+{
+   float   value;
+   int     i;
+
+   for( i = 0; i < 4; i++)
+   {
+      value = rgba[ i];
+      if( value < 0.0f)
+         value = 0.0f;
+      if( value > 1.0f)
+         value = 1.0f;
+      dst[ i] = (unsigned char) (value * 255.0f + 0.5f);
+   }
+}
+
+
+int   nvgCreateGradientLUT( NVGcontext *ctx,
+                            const NVGcolor *colors,
+                            const float *stops,
+                            int nstops,
+                            int width)
+{
+   unsigned char   *data;
+   float           ca[ 4];
+   float           cb[ 4];
+   float           f;
+   float           t;
+   int             i;
+   int             image;
+   int             x;
+
+   if( ! ctx || ! colors || ! stops || nstops < 2 || width < 2)
+      return( 0);
+
+   data = malloc( (size_t) width * 4);
+   if( ! data)
+      return( 0);
+
+   for( x = 0; x < width; x++)
+   {
+      // Sampling at the texel centers makes the GPU interpolation reproduce the
+      // ramp, instead of resampling a ramp that was sampled at the wrong places.
+      t = ((float) x + 0.5f) / (float) width;
+
+      if( t <= stops[ 0])
+      {
+         nvg__gradientPremultiply( ca, colors[ 0]);
+         nvg__gradientStore( &data[ x * 4], ca);
+         continue;
+      }
+      if( t >= stops[ nstops - 1])
+      {
+         nvg__gradientPremultiply( ca, colors[ nstops - 1]);
+         nvg__gradientStore( &data[ x * 4], ca);
+         continue;
+      }
+
+      // find the segment, where stops[i-1] <= t <= stops[i]
+      i = nstops - 1;
+      while( i > 1 && t < stops[ i - 1])
+         i--;
+
+      nvg__gradientPremultiply( ca, colors[ i - 1]);
+      nvg__gradientPremultiply( cb, colors[ i]);
+
+      // coincident stops are hard stops, they jump to the upper color
+      f = stops[ i] - stops[ i - 1];
+      f = f > 0.0f ? (t - stops[ i - 1]) / f : 1.0f;
+
+      nvg__gradientMix( ca, ca, cb, f);
+      nvg__gradientStore( &data[ x * 4], ca);
+   }
+
+   image = nvgCreateImageRGBA( ctx, width, 1, NVG_IMAGE_PREMULTIPLIED, data);
+   free( data);
+   return( image);
+}
+
+
+NVGpaint   nvgLinearGradientLUT( NVGcontext *ctx,
+                                 float sx, float sy, float ex, float ey,
+                                 int lutImage)
+{
+   NVGpaint     p;
+   const float  large = 1e5;
+   float        d;
+   float        dx;
+   float        dy;
+
+   NOT_AVAILABLE_IN_FONT_CONTEXT( ctx);
+   NOT_AVAILABLE_IN_PATH_CONTEXT( ctx);
+
+   memset( &p, 0, sizeof( p));
+
+   // Calculate transform aligned to the line, same as nvgLinearGradient
+   dx = ex - sx;
+   dy = ey - sy;
+   d  = sqrtf( dx * dx + dy * dy);
+   if( d > 0.0001f)
+   {
+      dx /= d;
+      dy /= d;
+   }
+   else
+   {
+      dx = 0.0f;
+      dy = 1.0f;
+   }
+
+   p.xform[ 0] = dy;  p.xform[ 1] = -dx;
+   p.xform[ 2] = dx;  p.xform[ 3] = dy;
+   p.xform[ 4] = sx - dx * large;  p.xform[ 5] = sy - dy * large;
+
+   p.extent[ 0] = large;
+   p.extent[ 1] = large + d * 0.5f;
+
+   p.feather = nvg__maxf( 1.0f, d);
+
+   // The LUT carries the colors, so the tint is plain white. It stays useful
+   // for global alpha, which nvgFill and nvgStroke multiply in.
+   p.innerColor  = nvgRGBAf( 1.0f, 1.0f, 1.0f, 1.0f);
+   p.outerColor  = p.innerColor;
+   p.gradientImage = lutImage;
+
+   return( p);
+}
+
+
 // Scissoring
 void nvgScissor(NVGcontext* ctx, float x, float y, float w, float h)
 {
@@ -1858,11 +2049,9 @@ void nvgIntersectScissor(NVGcontext* ctx, float x, float y, float w, float h)
 	nvg__isectRects(rect, pxform[4]-tex,pxform[5]-tey,tex*2,tey*2, x,y,w,h);
 
 	nvgScissor(ctx, rect[0], rect[1], rect[2], rect[3]);
-}
-
-void nvgResetScissor(NVGcontext* ctx)
+}void nvgResetScissor(NVGcontext* ctx)
 {
-	nvgResetScissor_enter(ctx);
+  nvgResetScissor_enter(ctx);
 	NOT_AVAILABLE_IN_FONT_CONTEXT( ctx);
 	NOT_AVAILABLE_IN_PATH_CONTEXT( ctx);
 
@@ -1870,6 +2059,76 @@ void nvgResetScissor(NVGcontext* ctx)
 	memset(state->scissor.xform, 0, sizeof(state->scissor.xform));
 	state->scissor.extent[0] = -1.0f;
 	state->scissor.extent[1] = -1.0f;
+}
+
+
+static void nvg__flattenPaths(NVGcontext* ctx);
+static void nvg__analyzePaths(NVGcontext* ctx);
+static int  nvg__expandFill(NVGcontext* ctx, float w, int lineJoin, float miterLimit);
+
+
+// Path clipping
+//
+// The path is expanded exactly like a fill, so the mask gets the same anti
+// aliasing as a fill: the fringe strip carries the coverage ramp and the
+// stencil pass keeps the even-odd parity. Without anti aliasing the fringe is
+// dropped and the mask edges are hard.
+// Each clip allocates its own viewport sized mask, which means a clip that
+// is saved and restored comes back correctly, but two clips in a row do not
+// intersect yet: the newer one replaces the older.
+void nvgClipPath(NVGcontext* ctx)
+{
+	NOT_AVAILABLE_IN_FONT_CONTEXT( ctx);
+	NOT_AVAILABLE_IN_PATH_CONTEXT( ctx);
+
+	NVGstate* state;
+	float     fringe;
+	int       w, h, image, previous;
+
+	if (ctx->params.renderClipMask == NULL)
+		return;
+
+	w = (int) (ctx->viewWidth + 0.5f);
+	h = (int) (ctx->viewHeight + 0.5f);
+	if (w <= 0 || h <= 0)
+		return;
+
+	state  = nvg__getState(ctx);
+	fringe = 0.0f;
+	if (ctx->params.edgeAntiAlias && state->shapeAntiAlias)
+		fringe = ctx->fringeWidth;
+
+	nvg__flattenPaths(ctx);
+	nvg__analyzePaths(ctx);
+	nvg__expandFill(ctx, fringe, NVG_MITER, 2.4f);
+	if (ctx->cache->npaths == 0)
+		return;
+
+	state    = nvg__getState(ctx);
+	previous = state->scissor.clipImage;
+
+	// Without a fringe the mask holds hard coverage, so it has to be sampled
+	// nearest: a linear tap would put a soft edge back on the clip.
+	image = nvgCreateImageRGBA(ctx, w, h, fringe > 0.0f ? 0 : NVG_IMAGE_NEAREST, NULL);
+	if (image == 0)
+		return;
+	nvg__addClipImage(ctx, image);
+
+	ctx->params.renderClipMask(ctx->params.userPtr, image, previous,
+							ctx->cache->bounds, ctx->cache->paths,
+							ctx->cache->npaths);
+
+	state = nvg__getState(ctx);
+	state->scissor.clipImage = image;
+}
+
+
+void nvgResetClipPath(NVGcontext* ctx)
+{
+	NOT_AVAILABLE_IN_FONT_CONTEXT( ctx);
+	NOT_AVAILABLE_IN_PATH_CONTEXT( ctx);
+
+	nvg__getState(ctx)->scissor.clipImage = 0;
 }
 
 

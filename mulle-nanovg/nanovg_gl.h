@@ -187,6 +187,8 @@ enum NVGimageFlagsGL {
 enum GLNVGuniformLoc {
 	GLNVG_LOC_VIEWSIZE,
 	GLNVG_LOC_TEX,
+	GLNVG_LOC_MASKTEX,
+	GLNVG_LOC_MASKSIZE,
 	GLNVG_LOC_FRAG,
 	GLNVG_MAX_LOCS
 };
@@ -197,7 +199,8 @@ enum GLNVGshaderType {
 	NSVG_SHADER_SIMPLE    = 2,
 	NSVG_SHADER_IMG       = 3,
 	NSVG_SHADER_CLEARTYPE = 4,  // Only used when NANOVG_CLEARTYPE is defined
-	NSVG_SHADER_EMOJI     = 5   // Color emoji (premultiplied RGBA from atlas)
+	NSVG_SHADER_EMOJI     = 5,  // Color emoji (premultiplied RGBA from atlas)
+	NSVG_SHADER_FILLGRADLUT = 6 // Gradient, colors sampled from a 1D LUT texture
 };
 
 #if NANOVG_GL_USE_UNIFORMBUFFER
@@ -248,11 +251,14 @@ enum GLNVGcallType {
 	GLNVG_STROKE,
 	GLNVG_TRIANGLES,
 	GLNVG_CLEAR,
+	GLNVG_CLIPMASK,
 };
 
 struct GLNVGcall {
 	int type;
 	int image;
+	// Path clip mask texture that this call is masked by, 0 for none.
+	int maskImage;
 	int pathOffset;
 	int pathCount;
 	int triangleOffset;
@@ -355,6 +361,8 @@ struct GLNVGcontext {
 	#endif
 
 	int dummyTex;
+	// 1x1 opaque RGBA image, bound as the clip mask when no clip is active.
+	int whiteTex;
 };
 typedef struct GLNVGcontext GLNVGcontext;
 
@@ -614,6 +622,8 @@ static void glnvg__getUniforms(GLNVGshader* shader)
 {
 	shader->loc[GLNVG_LOC_VIEWSIZE] = glGetUniformLocation(shader->prog, "viewSize");
 	shader->loc[GLNVG_LOC_TEX] = glGetUniformLocation(shader->prog, "tex");
+	shader->loc[GLNVG_LOC_MASKTEX] = glGetUniformLocation(shader->prog, "maskTex");
+	shader->loc[GLNVG_LOC_MASKSIZE] = glGetUniformLocation(shader->prog, "maskScale");
 
 #if NANOVG_GL_USE_UNIFORMBUFFER
 	shader->loc[GLNVG_LOC_FRAG] = glGetUniformBlockIndex(shader->prog, "frag");
@@ -705,12 +715,16 @@ static int glnvg__renderCreate(void* uptr)
 		"	uniform vec4 frag[UNIFORMARRAY_SIZE];\n"
 		"#endif\n"
 		"	uniform sampler2D tex;\n"
+		"\tuniform vec2 maskScale;\n"
+		"\tuniform sampler2D maskTex;\n"
 		"	in vec2 ftcoord;\n"
 		"	in vec2 fpos;\n"
 		"	out vec4 outColor;\n"
 		"#else\n" // !NANOVG_GL3
 		"	uniform vec4 frag[UNIFORMARRAY_SIZE];\n"
 		"	uniform sampler2D tex;\n"
+		"\tuniform vec2 maskScale;\n"
+		"\tuniform sampler2D maskTex;\n"
 		"	varying vec2 ftcoord;\n"
 		"	varying vec2 fpos;\n"
 		"#endif\n"
@@ -764,6 +778,18 @@ static int glnvg__renderCreate(void* uptr)
 		"		float d = clamp((sdroundrect(pt, extent, radius) + feather*0.5) / feather, 0.0, 1.0);\n"
 		"		vec4 color = mix(innerCol,outerCol,d);\n"
 		"		// Combine alpha\n"
+		"		color *= strokeAlpha * scissor;\n"
+		"		result = color;\n"
+		"	} else if (type == 6) {		// Gradient, colors from a 1D LUT\n"
+		"		vec2 pt = (paintMat * vec3(fpos,1.0)).xy;\n"
+		"		float d = clamp((sdroundrect(pt, extent, radius) + feather*0.5) / feather, 0.0, 1.0);\n"
+		"#ifdef NANOVG_GL3\n"
+		"		vec4 color = texture(tex, vec2(d, 0.5));\n"
+		"#else\n"
+		"		vec4 color = texture2D(tex, vec2(d, 0.5));\n"
+		"#endif\n"
+		"		// The LUT is premultiplied, innerCol tints it and carries the alpha\n"
+		"		color *= innerCol;\n"
 		"		color *= strokeAlpha * scissor;\n"
 		"		result = color;\n"
 		"	} else if (type == 1) {		// Image\n"
@@ -825,8 +851,10 @@ static int glnvg__renderCreate(void* uptr)
 		"     result = color * scissor * innerCol.a;\n"
 		"  }\n"
 		"#ifdef NANOVG_GL3\n"
+		"\tresult *= texture(maskTex, vec2(fpos.x * maskScale.x, 1.0 - fpos.y * maskScale.y)).a;\n"
 		"	outColor = result;\n"
 		"#else\n"
+		"\tresult *= texture2D(maskTex, vec2(fpos.x * maskScale.x, 1.0 - fpos.y * maskScale.y)).a;\n"
 		"	gl_FragColor = result;\n"
 		"#endif\n"
 		"}\n";
@@ -865,6 +893,11 @@ static int glnvg__renderCreate(void* uptr)
 	// Some platforms does not allow to have samples to unset textures.
 	// Create empty one which is bound when there's no texture specified.
 	gl->dummyTex = glnvg__renderCreateTexture(gl, NVG_TEXTURE_ALPHA, 1, 1, 0, NULL);
+	// Bound as the clip mask when no path clip is active.
+	{
+		static const unsigned char white[4] = { 255, 255, 255, 255 };
+		gl->whiteTex = glnvg__renderCreateTexture(gl, NVG_TEXTURE_RGBA, 1, 1, 0, white);
+	}
 
 	glnvg__checkError(gl, "create done");
 
@@ -1237,7 +1270,14 @@ static int glnvg__convertPaint(GLNVGcontext* gl, GLNVGfragUniforms* frag, NVGpai
 	frag->strokeMult = (width*0.5f + fringe*0.5f) / fringe;
 	frag->strokeThr = strokeThr;
 
-	if (paint->image != 0) {
+	if (paint->gradientImage != 0) {
+		tex = glnvg__findTexture(gl, paint->gradientImage);
+		if (tex == NULL) return 0;
+		frag->type = NSVG_SHADER_FILLGRADLUT;
+		frag->radius = paint->radius;
+		frag->feather = paint->feather;
+		nvgTransformInverse(invxform, paint->xform);
+	} else if (paint->image != 0) {
 		tex = glnvg__findTexture(gl, paint->image);
 		if (tex == NULL) return 0;
 		if ((tex->flags & NVG_IMAGE_FLIPY) != 0) {
@@ -1280,9 +1320,10 @@ static int glnvg__convertPaint(GLNVGcontext* gl, GLNVGfragUniforms* frag, NVGpai
 
 static GLNVGfragUniforms* nvg__fragUniformPtr(GLNVGcontext* gl, int i);
 
-static void glnvg__setUniforms(GLNVGcontext* gl, int uniformOffset, int image)
+static void glnvg__setUniforms(GLNVGcontext* gl, int uniformOffset, int image, int maskImage)
 {
 	GLNVGtexture* tex = NULL;
+
 #if NANOVG_GL_USE_UNIFORMBUFFER
 	glBindBufferRange(GL_UNIFORM_BUFFER, GLNVG_FRAG_BINDING, gl->fragBuf, uniformOffset, sizeof(GLNVGfragUniforms));
 #else
@@ -1314,6 +1355,18 @@ static void glnvg__setUniforms(GLNVGcontext* gl, int uniformOffset, int image)
 		glnvg__bindTexture(gl, 0, 0);
    }
 	glnvg__checkError(gl, "tex bind tex");
+
+	// The clip mask always has a texture bound, so the fragment shader can
+	// sample it unconditionally.
+	{
+		GLNVGtexture* mask = maskImage != 0 ? glnvg__findTexture(gl, maskImage) : NULL;
+
+		if (mask == NULL)
+			mask = glnvg__findTexture(gl, gl->whiteTex);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, mask != NULL ? mask->tex : 0);
+		glActiveTexture(GL_TEXTURE0);
+	}
 }
 
 static void glnvg__renderViewport(void* uptr, float width, float height, float devicePixelRatio)
@@ -1336,7 +1389,7 @@ static void glnvg__fill(GLNVGcontext* gl, GLNVGcall* call)
 	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 
 	// set bindpoint for solid loc
-	glnvg__setUniforms(gl, call->uniformOffset, 0);
+	glnvg__setUniforms(gl, call->uniformOffset, 0, 0);
 	glnvg__checkError(gl, "fill simple");
 
 	glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
@@ -1349,7 +1402,7 @@ static void glnvg__fill(GLNVGcontext* gl, GLNVGcall* call)
 	// Draw anti-aliased pixels
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-	glnvg__setUniforms(gl, call->uniformOffset + gl->fragSize, call->image);
+	glnvg__setUniforms(gl, call->uniformOffset + gl->fragSize, call->image, call->maskImage);
 	glnvg__checkError(gl, "fill fill");
 
 	if (gl->flags & NVG_ANTIALIAS) {
@@ -1373,7 +1426,7 @@ static void glnvg__convexFill(GLNVGcontext* gl, GLNVGcall* call)
 	GLNVGpath* paths = &gl->paths[call->pathOffset];
 	int i, npaths = call->pathCount;
 
-	glnvg__setUniforms(gl, call->uniformOffset, call->image);
+	glnvg__setUniforms(gl, call->uniformOffset, call->image, call->maskImage);
 	glnvg__checkError(gl, "convex fill");
 
 	for (i = 0; i < npaths; i++) {
@@ -1399,13 +1452,13 @@ static void glnvg__stroke(GLNVGcontext* gl, GLNVGcall* call)
 		// Fill the stroke base without overlap
 		glnvg__stencilFunc(gl, GL_EQUAL, 0x0, 0xff);
 		glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
-		glnvg__setUniforms(gl, call->uniformOffset + gl->fragSize, call->image);
+		glnvg__setUniforms(gl, call->uniformOffset + gl->fragSize, call->image, call->maskImage);
 		glnvg__checkError(gl, "stroke fill 0");
 		for (i = 0; i < npaths; i++)
 			glDrawArrays(GL_TRIANGLE_STRIP, paths[i].strokeOffset, paths[i].strokeCount);
 
 		// Draw anti-aliased pixels.
-		glnvg__setUniforms(gl, call->uniformOffset, call->image);
+		glnvg__setUniforms(gl, call->uniformOffset, call->image, call->maskImage);
 		glnvg__stencilFunc(gl, GL_EQUAL, 0x00, 0xff);
 		glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
 		for (i = 0; i < npaths; i++)
@@ -1425,7 +1478,7 @@ static void glnvg__stroke(GLNVGcontext* gl, GLNVGcall* call)
 //		glnvg__convertPaint(gl, nvg__fragUniformPtr(gl, call->uniformOffset + gl->fragSize), paint, scissor, strokeWidth, fringe, 1.0f - 0.5f/255.0f);
 
 	} else {
-		glnvg__setUniforms(gl, call->uniformOffset, call->image);
+		glnvg__setUniforms(gl, call->uniformOffset, call->image, call->maskImage);
 		glnvg__checkError(gl, "stroke fill");
 		// Draw Strokes
 		for (i = 0; i < npaths; i++)
@@ -1435,10 +1488,60 @@ static void glnvg__stroke(GLNVGcontext* gl, GLNVGcall* call)
 
 static void glnvg__triangles(GLNVGcontext* gl, GLNVGcall* call)
 {
-	glnvg__setUniforms(gl, call->uniformOffset, call->image);
+	glnvg__setUniforms(gl, call->uniformOffset, call->image, call->maskImage);
 	glnvg__checkError(gl, "triangles fill");
 
 	glDrawArrays(GL_TRIANGLES, call->triangleOffset, call->triangleCount);
+}
+
+//
+// Draws the recorded clip path into its mask texture. The fill is the one of
+// glnvg__fill, so the mask gets exactly the anti aliasing of a normal fill:
+// the stencil buffer holds the even-odd parity of the fan triangles and the
+// fringe strip carries the coverage ramp, drawn only where the stencil is
+// empty so nothing composites twice. The mask is a separate render target,
+// hence the private stencil renderbuffer.
+//
+static void glnvg__clipMask(GLNVGcontext* gl, GLNVGcall* call)
+{
+	GLNVGtexture* tex = glnvg__findTexture(gl, call->image);
+	GLint         viewport[4];
+	GLint         framebuffer;
+	GLuint        maskFbo;
+	GLuint        stencilRbo;
+
+	if (tex == NULL || tex->tex == 0)
+		return;
+
+	glGetIntegerv(GL_VIEWPORT, viewport);
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+
+	glGenFramebuffers(1, &maskFbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, maskFbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex->tex, 0);
+
+	glGenRenderbuffers(1, &stencilRbo);
+	glBindRenderbuffer(GL_RENDERBUFFER, stencilRbo);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, tex->width, tex->height);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencilRbo);
+	glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+	glViewport(0, 0, tex->width, tex->height);
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_CULL_FACE);
+	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	glClearStencil(0);
+	glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+	// The mask is the render target, it must not be sampled as well.
+	call->image = 0;
+	glnvg__fill(gl, call);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+
+	glDeleteRenderbuffers(1, &stencilRbo);
+	glDeleteFramebuffers(1, &maskFbo);
 }
 
 static void glnvg__renderCancel(void* uptr) {
@@ -1574,6 +1677,11 @@ static void glnvg__renderFlush(void* uptr)
 
 		// Set view and texture just once per frame.
 		glUniform1i(gl->shader.loc[GLNVG_LOC_TEX], 0);
+		glUniform1i(gl->shader.loc[GLNVG_LOC_MASKTEX], 1);
+		if (gl->view[0] > 0.0f && gl->view[1] > 0.0f) {
+			float maskScale[2] = { 1.0f / gl->view[0], 1.0f / gl->view[1] };
+			glUniform2fv(gl->shader.loc[GLNVG_LOC_MASKSIZE], 1, maskScale);
+		}
 		glUniform2fv(gl->shader.loc[GLNVG_LOC_VIEWSIZE], 1, gl->view);
 
 #if NANOVG_GL_USE_UNIFORMBUFFER
@@ -1593,6 +1701,8 @@ static void glnvg__renderFlush(void* uptr)
 				glnvg__triangles(gl, call);
 			else if (call->type == GLNVG_CLEAR)
 				glnvg__clear( call);
+			else if (call->type == GLNVG_CLIPMASK)
+				glnvg__clipMask( gl, call);
 		}
 
 		glDisableVertexAttribArray(0);
@@ -1816,7 +1926,7 @@ static int glnvg__canClear(GLNVGcontext* gl,
                            const NVGpath* paths,
                            int npaths)
 {
-	if( paint->image != 0)
+	if( paint->image != 0 || paint->gradientImage != 0)
 		return( 0);
 	if( ! glnvg__isFullViewRect( gl, fringe, bounds, paths, npaths))
 		return( 0);
@@ -1874,7 +1984,8 @@ static void glnvg__renderFill(void* uptr, NVGpaint* paint, NVGcompositeOperation
 	call->pathOffset = glnvg__allocPaths(gl, npaths);
 	if (call->pathOffset == -1) goto error;
 	call->pathCount = npaths;
-	call->image = paint->image;
+	call->image = paint->gradientImage != 0 ? paint->gradientImage : paint->image;
+	call->maskImage = scissor->clipImage;
 	call->blendFunc = glnvg__blendCompositeOperation(compositeOperation);
 
 	if (npaths == 1 && paths[0].convex)
@@ -1953,7 +2064,8 @@ static void glnvg__renderStroke(void* uptr, NVGpaint* paint, NVGcompositeOperati
 	call->pathOffset = glnvg__allocPaths(gl, npaths);
 	if (call->pathOffset == -1) goto error;
 	call->pathCount = npaths;
-	call->image = paint->image;
+	call->image = paint->gradientImage != 0 ? paint->gradientImage : paint->image;
+	call->maskImage = scissor->clipImage;
 	call->blendFunc = glnvg__blendCompositeOperation(compositeOperation);
 
 	// Allocate vertices for all the paths.
@@ -1995,6 +2107,105 @@ error:
 	// Roll back the last call to prevent drawing it.
 	if (gl->ncalls > 0) gl->ncalls--;
 }
+
+static void glnvg__renderClipMask(void* uptr, int image, int previous, const float* bounds, const NVGpath* paths, int npaths)
+{
+	GLNVGcontext*       gl = (GLNVGcontext*) uptr;
+	GLNVGcall*          call;
+	GLNVGfragUniforms*  frag;
+	NVGpaint            paint;
+	NVGscissor          scissor;
+	NVGvertex*          quad;
+	int                 i, maxverts, offset;
+
+	NVG_NOTUSED(previous);
+
+	call = glnvg__allocCall(gl);
+	if (call == NULL)
+		return;
+
+	call->type = GLNVG_CLIPMASK;
+	call->image = image;
+	call->maskImage = 0;
+	call->triangleCount = 4;
+	call->pathOffset = glnvg__allocPaths(gl, npaths);
+	if (call->pathOffset == -1)
+		goto error;
+	call->pathCount = npaths;
+
+	// Premultiplied source over, so the mask alpha becomes the coverage of
+	// the path, fringe included.
+	call->blendFunc.srcRGB = GL_ONE;
+	call->blendFunc.dstRGB = GL_ONE_MINUS_SRC_ALPHA;
+	call->blendFunc.srcAlpha = GL_ONE;
+	call->blendFunc.dstAlpha = GL_ONE_MINUS_SRC_ALPHA;
+
+	maxverts = glnvg__maxVertCount(paths, npaths) + call->triangleCount;
+	offset = glnvg__allocVerts(gl, maxverts);
+	if (offset == -1)
+		goto error;
+
+	for (i = 0; i < npaths; i++) {
+		GLNVGpath*       copy = &gl->paths[call->pathOffset + i];
+		const NVGpath*   path = &paths[i];
+
+		memset(copy, 0, sizeof(GLNVGpath));
+		if (path->nfill > 0) {
+			copy->fillOffset = offset;
+			copy->fillCount = path->nfill;
+			memcpy(&gl->verts[offset], path->fill, sizeof(NVGvertex) * path->nfill);
+			offset += path->nfill;
+		}
+		if (path->nstroke > 0) {
+			copy->strokeOffset = offset;
+			copy->strokeCount = path->nstroke;
+			memcpy(&gl->verts[offset], path->stroke, sizeof(NVGvertex) * path->nstroke);
+			offset += path->nstroke;
+		}
+	}
+
+	// Quad that covers the stencilled shape, same as in glnvg__renderFill.
+	call->triangleOffset = offset;
+	quad = &gl->verts[call->triangleOffset];
+	glnvg__vset(&quad[0], bounds[2], bounds[3], 0.5f, 1.0f);
+	glnvg__vset(&quad[1], bounds[2], bounds[1], 0.5f, 1.0f);
+	glnvg__vset(&quad[2], bounds[0], bounds[3], 0.5f, 1.0f);
+	glnvg__vset(&quad[3], bounds[0], bounds[1], 0.5f, 1.0f);
+
+	call->uniformOffset = glnvg__allocFragUniforms(gl, 2);
+	if (call->uniformOffset == -1)
+		goto error;
+
+	// Simple shader for the stencil pass.
+	frag = nvg__fragUniformPtr(gl, call->uniformOffset);
+	memset(frag, 0, sizeof(*frag));
+	frag->type = NSVG_SHADER_SIMPLE;
+	frag->strokeThr = -1.0f;
+
+	// Opaque white paint: the mask stores coverage, not a colour. The scissor
+	// is disabled, the mask spans the whole view anyway.
+	memset(&paint, 0, sizeof(paint));
+	nvgTransformIdentity(paint.xform);
+	paint.feather = 1.0f;
+	paint.innerColor.r = 1.0f;
+	paint.innerColor.g = 1.0f;
+	paint.innerColor.b = 1.0f;
+	paint.innerColor.a = 1.0f;
+	paint.outerColor = paint.innerColor;
+
+	memset(&scissor, 0, sizeof(scissor));
+	scissor.extent[0] = -1.0f;
+	scissor.extent[1] = -1.0f;
+
+	glnvg__convertPaint(gl, nvg__fragUniformPtr(gl, call->uniformOffset + gl->fragSize),
+	                    &paint, &scissor, 1.0f, 1.0f, -1.0f);
+	return;
+
+error:
+	if (gl->ncalls > 0)
+		gl->ncalls--;
+}
+
 
 static void glnvg__renderTriangles(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor,
 									const NVGvertex* verts, int nverts, float fringe)
@@ -2307,6 +2518,7 @@ NVGcontext* nvgCreateGLES3(int flags)
 			params.renderFill = glnvg__renderFill;
 			params.renderStroke = glnvg__renderStroke;
 			params.renderTriangles = glnvg__renderTriangles;
+			params.renderClipMask = glnvg__renderClipMask;
 			params.renderDelete = glnvg__renderDelete;
 			params.userPtr = gl;
 			gl->flags = flags;
