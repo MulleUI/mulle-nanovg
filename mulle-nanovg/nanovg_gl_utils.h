@@ -66,6 +66,7 @@ struct NVGLUframebuffer {
 	NVGcontext* ctx;
 	GLuint fbo;
 	GLuint rbo;
+	GLuint depthRbo;
 	GLuint texture;
 	int image;
 };
@@ -119,7 +120,9 @@ NVGframebuffer nvgluCreateFramebuffer(NVGcontext* ctx, int w, int h, int imageFl
 	if (fb == NULL) goto error;
 	memset(fb, 0, sizeof(NVGLUframebuffer));
 
-	fb->image = nvgCreateImageRGBA(ctx, w, h, imageFlags | NVG_IMAGE_FLIPY | NVG_IMAGE_PREMULTIPLIED, NULL);
+	fb->image = nvgCreateImageRGBA(ctx, w, h,
+	                              (imageFlags & ~NVG_IMAGE_DEPTH) | NVG_IMAGE_FLIPY | NVG_IMAGE_PREMULTIPLIED,
+	                              NULL);
 
 #if defined NANOVG_GL2
 	fb->texture = nvglImageHandleGL2(ctx, fb->image);
@@ -161,6 +164,13 @@ NVGframebuffer nvgluCreateFramebuffer(NVGcontext* ctx, int w, int h, int imageFl
 		  glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, w, h);
 	  // combine all
 		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, fb->rbo);
+	}
+
+	if (imageFlags & NVG_IMAGE_DEPTH) {
+		glGenRenderbuffers(1, &fb->depthRbo);
+		glBindRenderbuffer(GL_RENDERBUFFER, fb->depthRbo);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fb->depthRbo);
 	}
 
 	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -249,11 +259,14 @@ void nvgluDeleteFramebuffer(NVGframebuffer fb)
 		glDeleteFramebuffers(1, &glfb->fbo);
 	if (glfb->rbo != 0)
 		glDeleteRenderbuffers(1, &glfb->rbo);
+	if (glfb->depthRbo != 0)
+		glDeleteRenderbuffers(1, &glfb->depthRbo);
 	if (glfb->image >= 0)
 		nvgDeleteImage(glfb->ctx, glfb->image);
 	glfb->ctx = NULL;
 	glfb->fbo = 0;
 	glfb->rbo = 0;
+	glfb->depthRbo = 0;
 	glfb->texture = 0;
 	glfb->image = -1;
 	free(glfb);

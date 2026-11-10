@@ -247,6 +247,7 @@ enum GLNVGcallType {
 	GLNVG_CONVEXFILL,
 	GLNVG_STROKE,
 	GLNVG_TRIANGLES,
+	GLNVG_CLEAR,
 };
 
 struct GLNVGcall {
@@ -257,6 +258,7 @@ struct GLNVGcall {
 	int triangleOffset;
 	int triangleCount;
 	int uniformOffset;
+	float clearColor[4];
 	GLNVGblend blendFunc;
 };
 typedef struct GLNVGcall GLNVGcall;
@@ -1491,6 +1493,28 @@ static GLNVGblend glnvg__blendCompositeOperation(NVGcompositeOperationState op)
 	return blend;
 }
 
+static void glnvg__clear(GLNVGcall* call)
+{
+	GLint viewport[ 4];
+
+	glGetIntegerv( GL_VIEWPORT, viewport);
+
+	/*
+	 * renderFlush disabled the scissor test before dispatching calls. Restrict
+	 * the clear to the viewport, so this also works when NanoVG renders into a
+	 * sub-rectangle of the framebuffer.
+	 */
+	glEnable( GL_SCISSOR_TEST);
+	glScissor( viewport[ 0], viewport[ 1], viewport[ 2], viewport[ 3]);
+	glClearColor( call->clearColor[ 0],
+	              call->clearColor[ 1],
+	              call->clearColor[ 2],
+	              call->clearColor[ 3]);
+	glClearStencil( 0);
+	glClear( GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	glDisable( GL_SCISSOR_TEST);
+}
+
 static void glnvg__renderFlush(void* uptr)
 {
 	GLNVGcontext* gl = (GLNVGcontext*)uptr;
@@ -1567,6 +1591,8 @@ static void glnvg__renderFlush(void* uptr)
 				glnvg__stroke(gl, call);
 			else if (call->type == GLNVG_TRIANGLES)
 				glnvg__triangles(gl, call);
+			else if (call->type == GLNVG_CLEAR)
+				glnvg__clear( call);
 		}
 
 		glDisableVertexAttribArray(0);
@@ -1676,15 +1702,171 @@ static void glnvg__vset(NVGvertex* vtx, float x, float y, float u, float v)
 	vtx->v = v;
 }
 
+static int glnvg__isOpaqueComposite(NVGcompositeOperationState compositeOperation)
+{
+	return ((compositeOperation.srcRGB == NVG_ONE &&
+	         compositeOperation.dstRGB == NVG_ZERO &&
+	         compositeOperation.srcAlpha == NVG_ONE &&
+	         compositeOperation.dstAlpha == NVG_ZERO) ||
+	        (compositeOperation.srcRGB == NVG_ONE &&
+	         compositeOperation.dstRGB == NVG_ONE_MINUS_SRC_ALPHA &&
+	         compositeOperation.srcAlpha == NVG_ONE &&
+	         compositeOperation.dstAlpha == NVG_ONE_MINUS_SRC_ALPHA));
+}
+
+static int glnvg__isSameColor(NVGcolor a, NVGcolor b)
+{
+	return( fabsf( a.r - b.r) < 1e-6f &&
+	        fabsf( a.g - b.g) < 1e-6f &&
+	        fabsf( a.b - b.b) < 1e-6f &&
+	        fabsf( a.a - b.a) < 1e-6f);
+}
+
+/*
+ * A full-view, axis-aligned rectangle in opaque source-over/copy mode is
+ * equivalent to a framebuffer clear. The path must actually be a rectangle,
+ * not merely have bounds that cover the view.
+ */
+static int glnvg__isFullViewRect(GLNVGcontext* gl,
+                                 float fringe,
+                                 const float* bounds,
+                                 const NVGpath* paths,
+                                 int npaths)
+{
+	const NVGvertex* v;
+	unsigned int corners;
+	float area;
+	float maxx;
+	float maxy;
+	float minx;
+	float miny;
+	float x;
+	float y;
+	int i;
+
+	if( npaths != 1 || paths[ 0].nfill != 4)
+		return( 0);
+
+	if( bounds[ 0] > 0.0f || bounds[ 1] > 0.0f ||
+	    bounds[ 2] < gl->view[ 0] || bounds[ 3] < gl->view[ 1])
+		return( 0);
+
+	v = paths[ 0].fill;
+	if( ! v)
+		return( 0);
+
+	minx = maxx = v[ 0].x;
+	miny = maxy = v[ 0].y;
+	for( i = 1; i < 4; i++)
+	{
+		if( v[ i].x < minx)
+			minx = v[ i].x;
+		if( v[ i].y < miny)
+			miny = v[ i].y;
+		if( v[ i].x > maxx)
+			maxx = v[ i].x;
+		if( v[ i].y > maxy)
+			maxy = v[ i].y;
+	}
+
+	if( maxx - minx <= 0.0f || maxy - miny <= 0.0f)
+		return( 0);
+
+	/* The fill is inset by the AA fringe; the fringe must still reach the view. */
+	if( minx - fringe > 0.0f || miny - fringe > 0.0f ||
+	    maxx + fringe < gl->view[ 0] || maxy + fringe < gl->view[ 1])
+		return( 0);
+
+	corners = 0;
+	for( i = 0; i < 4; i++)
+	{
+		x = v[ i].x;
+		y = v[ i].y;
+		if( fabsf( x - minx) < 1e-3f && fabsf( y - miny) < 1e-3f)
+			corners |= 1;
+		else if( fabsf( x - maxx) < 1e-3f && fabsf( y - miny) < 1e-3f)
+			corners |= 2;
+		else if( fabsf( x - maxx) < 1e-3f && fabsf( y - maxy) < 1e-3f)
+			corners |= 4;
+		else if( fabsf( x - minx) < 1e-3f && fabsf( y - maxy) < 1e-3f)
+			corners |= 8;
+		else
+			return( 0);
+	}
+
+	if( corners != 15)
+		return( 0);
+
+	area = 0.0f;
+	for( i = 0; i < 4; i++)
+		area += v[ i].x * v[ (i + 1) & 3].y - v[ (i + 1) & 3].x * v[ i].y;
+	area = fabsf( area) * 0.5f;
+	if( fabsf( area - (maxx - minx) * (maxy - miny)) > (maxx - minx) * (maxy - miny) * 1e-4f + 1e-3f)
+		return( 0);
+
+	return( 1);
+}
+
+static int glnvg__canClear(GLNVGcontext* gl,
+                           float fringe,
+                           NVGpaint* paint,
+                           NVGcompositeOperationState compositeOperation,
+                           NVGscissor* scissor,
+                           const float* bounds,
+                           const NVGpath* paths,
+                           int npaths)
+{
+	if( paint->image != 0)
+		return( 0);
+	if( ! glnvg__isFullViewRect( gl, fringe, bounds, paths, npaths))
+		return( 0);
+	if( ! glnvg__isSameColor( paint->innerColor, paint->outerColor))
+		return( 0);
+	if( paint->innerColor.a < 1.0f - 1e-6f)
+		return( 0);
+	if( scissor->extent[ 0] >= -0.5f && scissor->extent[ 1] >= -0.5f)
+		return( 0);
+	if( ! glnvg__isOpaqueComposite( compositeOperation))
+		return( 0);
+	return( 1);
+}
+
+static void glnvg__recordClear(GLNVGcontext* gl, NVGcolor color)
+{
+	GLNVGcall* call;
+
+	gl->ncalls    = 0;
+	gl->npaths    = 0;
+	gl->nverts    = 0;
+	gl->nuniforms = 0;
+
+	call = glnvg__allocCall( gl);
+	if( ! call)
+		return;
+
+	call->type = GLNVG_CLEAR;
+	call->clearColor[ 0] = color.r;
+	call->clearColor[ 1] = color.g;
+	call->clearColor[ 2] = color.b;
+	call->clearColor[ 3] = color.a;
+}
+
 static void glnvg__renderFill(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe,
 							  const float* bounds, const NVGpath* paths, int npaths)
 {
 	GLNVGcontext* gl = (GLNVGcontext*)uptr;
-	GLNVGcall* call = glnvg__allocCall(gl);
+	GLNVGcall* call;
 	NVGvertex* quad;
 	GLNVGfragUniforms* frag;
 	int i, maxverts, offset;
 
+	if( glnvg__canClear( gl, fringe, paint, compositeOperation, scissor, bounds, paths, npaths))
+	{
+		glnvg__recordClear( gl, paint->innerColor);
+		return;
+	}
+
+	call = glnvg__allocCall(gl);
 	if (call == NULL) return;
 
 	call->type = GLNVG_FILL;

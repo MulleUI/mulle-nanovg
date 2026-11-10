@@ -58,8 +58,10 @@
   `src/nanovg_gl_utils.h:122` and `src/nanovg_rlgl_utils.h:49`).
 - Stencil buffer is required. The FBO creation tries `GL_STENCIL_INDEX8` first,
   then falls back to `GL_DEPTH24_STENCIL8` (see `src/nanovg_rlgl_utils.h:65-78`).
-- `NVG_IMAGE_RBO_LESS` flag skips renderbuffer allocation (useful when depth is
-  not needed).
+- `NVG_IMAGE_RBO_LESS` (alias `NVG_IMAGE_STENCIL_LESS`) skips the stencil
+  renderbuffer allocation. It does not control depth. Pass
+  `NVG_IMAGE_DEPTH` to `nvgluCreateFramebuffer` to attach a separate
+  `GL_DEPTH_COMPONENT16` depth renderbuffer.
 
 ## State handling
 

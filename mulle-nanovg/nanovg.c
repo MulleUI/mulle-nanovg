@@ -18,6 +18,7 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <math.h>
 #include <memory.h>
 #include <assert.h>
@@ -142,6 +143,45 @@ struct NVGfontContext {
 };
 typedef struct NVGfontContext NVGfontContext;
 
+//
+// A path store holds everything that belongs to the path that is currently
+// being built. The context uses one store at a time, nvgPush detaches the
+// current one and installs a clean one, nvgPop puts the old one back.
+//
+struct NVGpathStore
+{
+	float          *commands;
+	int             ccommands;
+	int             ncommands;
+	float           commandx, commandy;
+	NVGpathCache   *cache;
+};
+typedef struct NVGpathStore NVGpathStore;
+
+//
+// Everything nvgPush saves. The atlas, the images and the params are shared
+// and are deliberately not part of a frame. Only the states that really exist
+// are copied, so the record is malloc'd at push time with a states tail and
+// freed again by nvgPop. The pushed frames form a singly linked list through
+// 'previous', the context only keeps the top one.
+//
+struct NVGframe
+{
+	float         windowWidth;
+	float         windowHeight;
+	float         devicePixelRatio;
+	int           pathOnly;
+	int           drawCallCount;
+	int           fillTriCount;
+	int           strokeTriCount;
+	int           textTriCount;
+	int           nstates;
+	NVGpathStore *store;             // the store that was current before the push
+	struct NVGframe *previous;       // the frame below this one, NULL at the bottom
+	NVGstate      states[ 1];        // keep this at the bottom
+};
+typedef struct NVGframe NVGframe;
+
 struct NVGcontext {
 	NVGparams params;
 	float* commands;
@@ -154,6 +194,8 @@ struct NVGcontext {
 	float distTol;
 	float fringeWidth;
 	float devicePxRatio;
+	float viewWidth;
+	float viewHeight;
 	int drawCallCount;
 	int fillTriCount;
 	int strokeTriCount;
@@ -161,6 +203,9 @@ struct NVGcontext {
 	int pathOnly;
 	int emojiFontId;
 	int nstates;
+	NVGframe       *frame;           // top of the pushed frames, NULL when none
+	int             nframes;
+	NVGpathStore   *currentPathStore;
 	FILE *trace;
 	char *traceName;
 	NVGstate states[1]; // keep this at the bottom
@@ -417,6 +462,153 @@ static NVGstate* nvg__getState(NVGcontext* ctx)
 	return &ctx->states[ctx->nstates-1];
 }
 
+static void nvg__fatal( const char* format, ...)
+{
+	va_list  args;
+
+	fflush( stdout);
+	va_start( args, format);
+	fprintf( stderr, "nanovg fatal: ");
+	vfprintf( stderr, format, args);
+	fputc( '\n', stderr);
+	va_end( args);
+	abort();
+}
+
+
+// defined further down, the frames need it
+static void nvg__clearPathCache( NVGcontext* ctx);
+
+
+static int nvg__initPathStore( NVGpathStore* store)
+{
+	memset( store, 0, sizeof( *store));
+
+	store->commands = (float*) malloc( sizeof( float) * NVG_INIT_COMMANDS_SIZE);
+	if( ! store->commands)
+		return( 0);
+	store->ccommands = NVG_INIT_COMMANDS_SIZE;
+	store->cache     = nvg__allocPathCache();
+	return( store->cache != NULL);
+}
+
+
+static void nvg__deletePathStore( NVGpathStore* store)
+{
+	if( ! store)
+		return;
+
+	if( store->commands)
+		free( store->commands);
+	if( store->cache)
+		nvg__deletePathCache( store->cache);
+	free( store);
+}
+
+
+//
+// A store that is installed in the context must have a command buffer and a
+// cache. nvgCopyPath throws the cache away when it fails to copy it, so a
+// repaired store is the only way to keep the pool usable.
+//
+static void nvg__repairPathStore( NVGpathStore* store)
+{
+	if( ! store->commands)
+	{
+		store->commands = (float*) malloc( sizeof( float) * NVG_INIT_COMMANDS_SIZE);
+		if( ! store->commands)
+			nvg__fatal( "cannot allocate a command buffer for a path store");
+		store->ccommands = NVG_INIT_COMMANDS_SIZE;
+	}
+	if( ! store->cache)
+	{
+		store->cache = nvg__allocPathCache();
+		if( ! store->cache)
+			nvg__fatal( "cannot allocate a cache for a path store");
+	}
+}
+
+
+//
+// While a store is the current one, the context owns the command buffer and
+// the cache and both can have been reallocated or thrown away since the store
+// was installed. Write them back before switching stores.
+//
+static void nvg__syncCurrentPathStore( NVGcontext* ctx)
+{
+	NVGpathStore   *store;
+
+	store = ctx->currentPathStore;
+	if( ! store)
+		return;
+	if( ! ctx->commands && ! ctx->cache)
+		return;
+
+	store->commands  = ctx->commands;
+	store->ccommands = ctx->ccommands;
+	store->ncommands = ctx->ncommands;
+	store->commandx  = ctx->commandx;
+	store->commandy  = ctx->commandy;
+	store->cache     = ctx->cache;
+}
+
+
+static NVGpathStore  *nvg__allocPathStore( void)
+{
+	NVGpathStore   *store;
+
+	store = (NVGpathStore*) malloc( sizeof( NVGpathStore));
+	if( ! store)
+		return( NULL);
+	if( ! nvg__initPathStore( store))
+	{
+		nvg__deletePathStore( store);
+		return( NULL);
+	}
+	return( store);
+}
+
+
+//
+// Deletes the current store plus the stores that pushed frames still hold.
+// Afterwards the context no longer owns a command buffer or a cache.
+//
+static void nvg__deleteFrames( NVGcontext* ctx)
+{
+	NVGframe   *frame;
+
+	nvg__syncCurrentPathStore( ctx);
+	if( ctx->currentPathStore)
+		nvg__deletePathStore( ctx->currentPathStore);
+	else
+	{
+		// nvgCreateInternal can fail after it allocated the command buffer and
+		// the cache but before it wrapped them into a store. Nothing owns them
+		// then, so they have to go here.
+		if( ctx->commands)
+			free( ctx->commands);
+		if( ctx->cache)
+			nvg__deletePathCache( ctx->cache);
+	}
+	ctx->currentPathStore = NULL;
+
+	while( ctx->frame)
+	{
+		frame      = ctx->frame;
+		ctx->frame = frame->previous;
+		nvg__deletePathStore( frame->store);
+		free( frame);
+	}
+	ctx->nframes = 0;
+
+	// the stores owned them
+	ctx->commands  = NULL;
+	ctx->ccommands = 0;
+	ctx->ncommands = 0;
+	ctx->cache     = NULL;
+}
+
+
 NVGcontext* nvgCreateInternal(NVGparams* params)
 {
 	FONSparams fontParams;
@@ -425,6 +617,7 @@ NVGcontext* nvgCreateInternal(NVGparams* params)
 	int i;
 	int fontImage;
 	struct NVGfontContext  *fctx;
+	NVGpathStore  *store;
 
 	if (ctx == NULL) goto error;
 	memset(ctx, 0, sizeof(NVGcontext));
@@ -441,6 +634,20 @@ NVGcontext* nvgCreateInternal(NVGparams* params)
 		ctx->ccommands = NVG_INIT_COMMANDS_SIZE;
 		ctx->cache = nvg__allocPathCache();
 		if (ctx->cache == NULL) goto error;
+	}
+
+	// the command buffer and the cache become the context's first path store,
+	// nvgPush allocates further ones on demand
+	if( ctx->params.contextType != NVG_FONT_CONTEXT)
+	{
+		store = (NVGpathStore*) malloc( sizeof( NVGpathStore));
+		if( ! store)
+			goto error;
+		memset( store, 0, sizeof( *store));
+		store->commands        = ctx->commands;
+		store->ccommands       = ctx->ccommands;
+		store->cache           = ctx->cache;
+		ctx->currentPathStore  = store;
 	}
 
 	nvgSave(ctx);
@@ -528,6 +735,7 @@ static void  nvg__deleteFontContext( NVGcontext* ctx, int i)
 void nvgDeleteInternal(NVGcontext* ctx)
 {
 	if (ctx == NULL) return;
+	nvg__deleteFrames( ctx);
 	if (ctx->commands != NULL) free(ctx->commands);
 	if (ctx->cache != NULL) nvg__deletePathCache(ctx->cache);
 
@@ -557,6 +765,9 @@ void nvgBeginFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float
 
 	nvg__setDevicePixelRatio(ctx, devicePixelRatio);
 
+	ctx->viewWidth  = windowWidth;
+	ctx->viewHeight = windowHeight;
+
 	ctx->params.renderViewport(ctx->params.userPtr, windowWidth, windowHeight, devicePixelRatio);
 
 	ctx->drawCallCount = 0;
@@ -579,6 +790,8 @@ void nvgChangeFrame(NVGcontext* ctx, float windowWidth, float windowHeight, floa
 	nvgReset(ctx);
 
 	nvg__setDevicePixelRatio(ctx, devicePixelRatio);
+	ctx->viewWidth  = windowWidth;
+	ctx->viewHeight = windowHeight;
 	ctx->params.renderViewport(ctx->params.userPtr, windowWidth, windowHeight, devicePixelRatio);
 }
 
@@ -642,6 +855,158 @@ void nvgEndFrame(NVGcontext* ctx)
 		}
 	}
 }
+
+
+void nvgPush(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio)
+{
+	NVGpathStore   *store;
+	NVGframe       *frame;
+
+	nvgTraceComment_enter( ctx, "nvgPush");
+
+	if( ! ctx)
+		nvg__fatal( "nvgPush: no context");
+	if( ctx->params.contextType != NVG_FULL_CONTEXT)
+		nvg__fatal( "nvgPush: frames are only available in a NVG_FULL_CONTEXT context");
+	// nvgCreateInternal leaves a saved state but no viewport behind, so a
+	// context that never began a frame would make nvgPop renderViewport( 0, 0)
+	if( ctx->nstates <= 0 || ctx->viewWidth <= 0.0f || ctx->viewHeight <= 0.0f)
+		nvg__fatal( "nvgPush: no frame is active, call nvgBeginFrame first");
+	if( ctx->nframes >= NVG_MAX_FRAMES)
+		nvg__fatal( "nvgPush: nesting depth exhausted, NVG_MAX_FRAMES is %d", NVG_MAX_FRAMES);
+
+	// the sub-frame draws into its own command buffer
+	store = nvg__allocPathStore();
+	if( ! store)
+		nvg__fatal( "nvgPush: cannot allocate a path store");
+
+	frame = (NVGframe*) malloc( sizeof( NVGframe) + (ctx->nstates - 1) * sizeof( NVGstate));
+	if( ! frame)
+	{
+		nvg__deletePathStore( store);
+		nvg__fatal( "nvgPush: cannot allocate a frame");
+	}
+
+	// the frame stores the viewport that has to be restored, not the one it
+	// starts with
+	frame->windowWidth      = ctx->viewWidth;
+	frame->windowHeight     = ctx->viewHeight;
+	frame->devicePixelRatio = ctx->devicePxRatio;
+	frame->pathOnly         = ctx->pathOnly;
+	frame->drawCallCount    = ctx->drawCallCount;
+	frame->fillTriCount     = ctx->fillTriCount;
+	frame->strokeTriCount   = ctx->strokeTriCount;
+	frame->textTriCount     = ctx->textTriCount;
+
+	frame->nstates = ctx->nstates;
+	memcpy( frame->states, ctx->states, sizeof( NVGstate) * ctx->nstates);
+
+	//
+	// detach the current path store, the sub-frame gets the fresh one
+	//
+	nvg__syncCurrentPathStore( ctx);
+	nvg__repairPathStore( ctx->currentPathStore);
+	frame->store = ctx->currentPathStore;
+
+	frame->previous            = ctx->frame;
+	ctx->frame                 = frame;
+	ctx->currentPathStore      = store;
+
+	ctx->commands  = store->commands;
+	ctx->ccommands = store->ccommands;
+	ctx->ncommands = 0;
+	ctx->commandx  = 0.0f;
+	ctx->commandy  = 0.0f;
+	ctx->cache     = store->cache;
+
+	// nvg__clearPathCache does not reset the command position, a stale
+	// commandx would add a line from the previous frame's last point
+	nvg__clearPathCache( ctx);
+
+	//
+	// start the clean frame, this mirrors nvgBeginFrame
+	//
+	ctx->nstates = 0;
+	nvgSave( ctx);
+	nvgReset( ctx);
+
+	nvg__setDevicePixelRatio( ctx, devicePixelRatio);
+	ctx->viewWidth  = windowWidth;
+	ctx->viewHeight = windowHeight;
+	ctx->params.renderViewport( ctx->params.userPtr,
+								windowWidth, windowHeight, devicePixelRatio);
+
+	ctx->drawCallCount  = 0;
+	ctx->fillTriCount   = 0;
+	ctx->strokeTriCount = 0;
+	ctx->textTriCount   = 0;
+
+	ctx->nframes++;
+}
+
+
+void nvgPop(NVGcontext* ctx)
+{
+	NVGframe       *frame;
+	NVGpathStore   *store;
+
+	nvgTraceComment_enter( ctx, "nvgPop");
+
+	if( ! ctx)
+		nvg__fatal( "nvgPop: no context");
+	if( ctx->params.contextType != NVG_FULL_CONTEXT)
+		nvg__fatal( "nvgPop: frames are only available in a NVG_FULL_CONTEXT context");
+	if( ctx->nframes <= 0)
+		nvg__fatal( "nvgPop: there is no pushed frame to pop");
+
+	ctx->nframes--;
+	frame      = ctx->frame;
+	ctx->frame = frame->previous;
+
+	//
+	// throw the sub-frame's path store away, the next push gets a fresh one
+	//
+	nvg__syncCurrentPathStore( ctx);
+	nvg__deletePathStore( ctx->currentPathStore);
+
+	//
+	// reinstate the detached path store
+	//
+	store                 = frame->store;
+	ctx->currentPathStore = store;
+	ctx->commands         = store->commands;
+	ctx->ccommands        = store->ccommands;
+	ctx->ncommands        = store->ncommands;
+	ctx->commandx         = store->commandx;
+	ctx->commandy         = store->commandy;
+	ctx->cache            = store->cache;
+
+	//
+	// reinstate the state stack
+	//
+	ctx->nstates = frame->nstates;
+	if( ctx->nstates > 0)
+		memcpy( ctx->states, frame->states, sizeof( NVGstate) * ctx->nstates);
+
+	//
+	// reinstate viewport, pixel ratio and counters
+	//
+	ctx->pathOnly       = frame->pathOnly;
+	ctx->drawCallCount  = frame->drawCallCount;
+	ctx->fillTriCount   = frame->fillTriCount;
+	ctx->strokeTriCount = frame->strokeTriCount;
+	ctx->textTriCount   = frame->textTriCount;
+
+	nvg__setDevicePixelRatio( ctx, frame->devicePixelRatio);
+	ctx->viewWidth  = frame->windowWidth;
+	ctx->viewHeight = frame->windowHeight;
+	ctx->params.renderViewport( ctx->params.userPtr,
+								frame->windowWidth, frame->windowHeight,
+								frame->devicePixelRatio);
+
+	free( frame);
+}
+
 
 NVGcolor nvgRGB(unsigned char r, unsigned char g, unsigned char b)
 {

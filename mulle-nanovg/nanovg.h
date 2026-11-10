@@ -42,6 +42,10 @@ extern "C" {
 
 #define NVG_PI 3.14159265358979323846264338327f
 
+// Maximum nesting depth of nvgPush / nvgPop. The pushed frames themselves are
+// a linked list; this is only a recursion guard.
+#define NVG_MAX_FRAMES 16
+
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable: 4201)  // nonstandard extension used : nameless struct/union
@@ -173,8 +177,10 @@ enum NVGimageFlags {
 	NVG_IMAGE_PREMULTIPLIED		= 1<<4,		// Image data has premultiplied alpha.
 	NVG_IMAGE_NEAREST			= 1<<5,		// Image interpolation is Nearest instead Linear
 	NVG_IMAGE_MSAA          = 1<<6,     // only usable with nvgluCreateFramebuffer
-	NVG_IMAGE_RBO_LESS      = 1<<7,     // convenience for framebuffer creation
-	NVG_IMAGE_RENDER_TARGET = 1<<8      // Image can be used as render target (Vulkan: adds COLOR_ATTACHMENT usage)
+	NVG_IMAGE_RBO_LESS      = 1<<7,     // convenience for framebuffer creation (no stencil RBO)
+	NVG_IMAGE_STENCIL_LESS  = NVG_IMAGE_RBO_LESS,
+	NVG_IMAGE_RENDER_TARGET = 1<<8,     // Image can be used as render target (Vulkan: adds COLOR_ATTACHMENT usage)
+	NVG_IMAGE_DEPTH         = 1<<9      // nvgluCreateFramebuffer: attach a depth renderbuffer
 	// NVG_IMAGE_NODELETE 1 <<16 (defined elsewhere)
 };
 
@@ -211,6 +217,20 @@ void nvgFlushFrame(NVGcontext* ctx);
 // Ends drawing flushing remaining render state.
 MULLE__NANOVG_GLOBAL
 void nvgEndFrame(NVGcontext* ctx);
+
+// Saves the current frame and starts a clean one for another render target.
+// The frame keeps the state stack, the viewport, the device pixel ratio, the
+// draw counters and the current path. Nestable up to NVG_MAX_FRAMES levels.
+// Requires an active frame (nvgBeginFrame) and must be paired with nvgPop.
+// Aborts in all builds on misuse: no active frame, wrong context type, too
+// deep, or an allocation failure.
+MULLE__NANOVG_GLOBAL
+void nvgPush(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio);
+
+// Ends the current frame and reinstates the frame saved by nvgPush.
+// Does not flush and does not prune the font atlas, the outer nvgEndFrame does.
+MULLE__NANOVG_GLOBAL
+void nvgPop(NVGcontext* ctx);
 
 //
 // Composite operation

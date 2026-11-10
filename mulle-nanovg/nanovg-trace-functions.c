@@ -251,6 +251,11 @@ static void nvgImageFlagsPrint(FILE *fp, int value)
       fprintf(fp, "NVG_IMAGE_RBO_LESS");
       first = 0;
    }
+   if( value & NVG_IMAGE_DEPTH)
+   {      if( !first) fprintf(fp, "|");
+      fprintf(fp, "NVG_IMAGE_DEPTH");
+      first = 0;
+   }
    if( first)
    {      fprintf(fp, "%d", value);
    }
