@@ -297,6 +297,60 @@ endif()
 
 
 #
+# Generated from sourcetree: 4E0EA0E7-8C54-499A-964A-920977CD56B3;freetype;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-header,no-import,no-share,no-update;Release:freetype,Debug:freetyped
+# Disable with : `mulle-sourcetree mark freetype `
+# Disable for this platform: `mulle-sourcetree mark freetype no-cmake-platform-${MULLE_UNAME}`
+# Disable for a sdk: `mulle-sourcetree mark freetype no-cmake-sdk-<name>`
+#
+if( COLLECT_OS_SPECIFIC_LIBRARIES_AS_NAMES)
+   list( APPEND OS_SPECIFIC_LIBRARIES "freetype")
+else()
+   if( NOT FREETYPE_LIBRARY)
+      if( "${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
+         foreach( _TMP_FREETYPE_LIBRARY_TARGET freetype freetyped)
+            if( TARGET ${_TMP_FREETYPE_LIBRARY_TARGET})
+               set( FREETYPE_LIBRARY ${_TMP_FREETYPE_LIBRARY_TARGET})
+               break()
+            endif()
+         endforeach()
+         if( NOT FREETYPE_LIBRARY)
+            find_library( FREETYPE_LIBRARY NAMES
+               freetyped
+            )
+         endif()
+      endif()
+      if( NOT FREETYPE_LIBRARY)
+         foreach( _TMP_FREETYPE_LIBRARY_TARGET freetype freetyped)
+            if( TARGET ${_TMP_FREETYPE_LIBRARY_TARGET})
+               set( FREETYPE_LIBRARY ${_TMP_FREETYPE_LIBRARY_TARGET})
+               break()
+            endif()
+         endforeach()
+         if( NOT FREETYPE_LIBRARY)
+            find_library( FREETYPE_LIBRARY NAMES
+               freetype
+            )
+         endif()
+      endif()
+      message( STATUS "FREETYPE_LIBRARY is ${FREETYPE_LIBRARY}")
+   endif()
+   if( FREETYPE_LIBRARY)
+         #
+         # Add FREETYPE_LIBRARY to OS_SPECIFIC_LIBRARIES list.
+         # Disable with: `mulle-sourcetree mark freetype no-cmake-add`
+         #
+         if( NOT ${FREETYPE_LIBRARY} IN_LIST OS_SPECIFIC_LIBRARIES)
+            list( APPEND OS_SPECIFIC_LIBRARIES ${FREETYPE_LIBRARY})
+         endif()
+         # intentionally left blank
+   else()
+      # Disable with: `mulle-sourcetree mark freetype no-require-link`
+      message( SEND_ERROR "FREETYPE_LIBRARY was not found in freetyped")
+   endif()
+endif()
+
+
+#
 # Generated from sourcetree: E1BF242C-47A1-4392-B3D9-C290D9EC7DFC;png;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-import,no-share,no-update;
 # Disable with : `mulle-sourcetree mark png `
 # Disable for this platform: `mulle-sourcetree mark png no-cmake-platform-${MULLE_UNAME}`
@@ -370,60 +424,6 @@ else()
    else()
       # Disable with: `mulle-sourcetree mark z no-require-link`
       message( SEND_ERROR "Z_LIBRARY was not found in z")
-   endif()
-endif()
-
-
-#
-# Generated from sourcetree: 4E0EA0E7-8C54-499A-964A-920977CD56B3;freetype;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-header,no-import,no-share,no-update;Release:freetype,Debug:freetyped
-# Disable with : `mulle-sourcetree mark freetype `
-# Disable for this platform: `mulle-sourcetree mark freetype no-cmake-platform-${MULLE_UNAME}`
-# Disable for a sdk: `mulle-sourcetree mark freetype no-cmake-sdk-<name>`
-#
-if( COLLECT_OS_SPECIFIC_LIBRARIES_AS_NAMES)
-   list( APPEND OS_SPECIFIC_LIBRARIES "freetype")
-else()
-   if( NOT FREETYPE_LIBRARY)
-      if( "${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
-         foreach( _TMP_FREETYPE_LIBRARY_TARGET freetype freetyped)
-            if( TARGET ${_TMP_FREETYPE_LIBRARY_TARGET})
-               set( FREETYPE_LIBRARY ${_TMP_FREETYPE_LIBRARY_TARGET})
-               break()
-            endif()
-         endforeach()
-         if( NOT FREETYPE_LIBRARY)
-            find_library( FREETYPE_LIBRARY NAMES
-               freetyped
-            )
-         endif()
-      endif()
-      if( NOT FREETYPE_LIBRARY)
-         foreach( _TMP_FREETYPE_LIBRARY_TARGET freetype freetyped)
-            if( TARGET ${_TMP_FREETYPE_LIBRARY_TARGET})
-               set( FREETYPE_LIBRARY ${_TMP_FREETYPE_LIBRARY_TARGET})
-               break()
-            endif()
-         endforeach()
-         if( NOT FREETYPE_LIBRARY)
-            find_library( FREETYPE_LIBRARY NAMES
-               freetype
-            )
-         endif()
-      endif()
-      message( STATUS "FREETYPE_LIBRARY is ${FREETYPE_LIBRARY}")
-   endif()
-   if( FREETYPE_LIBRARY)
-         #
-         # Add FREETYPE_LIBRARY to OS_SPECIFIC_LIBRARIES list.
-         # Disable with: `mulle-sourcetree mark freetype no-cmake-add`
-         #
-         if( NOT ${FREETYPE_LIBRARY} IN_LIST OS_SPECIFIC_LIBRARIES)
-            list( APPEND OS_SPECIFIC_LIBRARIES ${FREETYPE_LIBRARY})
-         endif()
-         # intentionally left blank
-   else()
-      # Disable with: `mulle-sourcetree mark freetype no-require-link`
-      message( SEND_ERROR "FREETYPE_LIBRARY was not found in freetyped")
    endif()
 endif()
 

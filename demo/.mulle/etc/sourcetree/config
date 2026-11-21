@@ -13,6 +13,6 @@ d3d11;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,n
 dxgi;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-header,no-import,no-share,no-update,only-platform-windows;7859CD7D-881D-4D06-AC6B-60132D3C55D8;;;;;
 mulle-freetype;${MULLE__FREETYPE_NODETYPE:-tar};no-actual-build,no-actual-link,no-all-load,no-cmake-loader,no-cmake-searchpath,no-header,no-import;8CF4746B-C490-4EEC-A167-0F0796BC835C;${MULLE__FREETYPE_URL:-https://github.com/MulleUI/mulle-freetype/archive/${MULLE_TAG}.tar.gz};${MULLE__FREETYPE_BRANCH};${MULLE__FREETYPE_TAG:-latest};;
 harfbuzz;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-header,no-import,no-share,no-update;6C4C99CE-7EBD-4F99-A5CA-A24CA46F323A;;${HARFBUZZ_BRANCH};;;
+freetype;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-header,no-import,no-share,no-update;4E0EA0E7-8C54-499A-964A-920977CD56B3;;;;;aliases=Release:freetype,Debug:freetyped
 png;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-import,no-share,no-update;E1BF242C-47A1-4392-B3D9-C290D9EC7DFC;;;;;
 z;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-import,no-share,no-update;87322E32-3B7F-4AB4-A5B8-610C1FB1839E;;;;;
-freetype;none;no-all-load,no-build,no-cmake-inherit,no-delete,no-dependency,no-fs,no-header,no-import,no-share,no-update;4E0EA0E7-8C54-499A-964A-920977CD56B3;;;;;aliases=Release:freetype,Debug:freetyped

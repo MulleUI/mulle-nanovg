@@ -75,3 +75,8 @@ research/
 *.workspace
 *.*-workspace
 *.old
+BUGREPORT-*.md
+FEATURE-*.md
+HARFBUZZ-TODO.md
+demo/gradient-stops.png
+android/screenshots/
