@@ -779,10 +779,18 @@ int nvgCreateFontAtIndex(NVGcontext* ctx, const char* name, const char* filename
 
 // Creates font by loading it from the specified memory chunk.
 // Returns handle to the font.
+//
+// If freeData is non-zero the context takes ownership of data and frees it
+// exactly once, whether the font is used or rejected (the latter makes this
+// function return -1). The caller must not free data itself afterwards.
+// Within the context the buffer has one owner, even if a ClearType/emoji font
+// context also uses it. Do not pass the same buffer to two contexts; sharing
+// a buffer across contexts is a retain-count/duplicate decision for the caller.
 MULLE__NANOVG_GLOBAL
 int nvgCreateFontMem(NVGcontext* ctx, const char* name, unsigned char* data, int ndata, int freeData);
 
 // fontIndex specifies which font face to load from a .ttf/.ttc file.
+// data ownership follows nvgCreateFontMem.
 MULLE__NANOVG_GLOBAL
 int nvgCreateFontMemAtIndex(NVGcontext* ctx, const char* name, unsigned char* data, int ndata, int freeData, const int fontIndex);
 

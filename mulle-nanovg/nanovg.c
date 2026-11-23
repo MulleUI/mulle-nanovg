@@ -742,6 +742,8 @@ void nvgDeleteInternal(NVGcontext* ctx)
 	if (ctx->commands != NULL) free(ctx->commands);
 	if (ctx->cache != NULL) nvg__deletePathCache(ctx->cache);
 
+	// The ClearType context only borrows buffers owned by fontContexts[ 0]
+	// (see nvg__createFontMem), so the owner has to be deleted last.
 	nvg__deleteFontContext( ctx, 1);
 	nvg__deleteFontContext( ctx, 0);
 
@@ -3739,7 +3741,13 @@ static int nvg__createFontMem(NVGcontext* ctx, const char* name, unsigned char* 
 
 	if( ctx->fontContexts[ 1].fs)
 	{
-		handle[ 1] = fonsAddFontMem(ctx->fontContexts[ 1].fs, name, data, ndata, freeData, fontIndex);
+		// The second (ClearType/emoji) context borrows the caller's buffer.
+		// Only fontContexts[ 0] may own (and free) it, otherwise both font
+		// contexts free the same buffer at teardown. fontContexts[ 1] is
+		// deleted first, so the borrowed data outlives it. Passing freeData
+		// here would also let a rejected LCD font free the buffer under
+		// fontContexts[ 0].
+		handle[ 1] = fonsAddFontMem(ctx->fontContexts[ 1].fs, name, data, ndata, 0, fontIndex);
 		if( handle[ 1] != handle[ 0])
 		{
 			assert( ! "can't load font as LCD for some reason (memory?)");
