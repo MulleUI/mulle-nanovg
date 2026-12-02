@@ -369,6 +369,15 @@ int fons__tt_loadFont(FONScontext *context, FONSttFontImpl *font, unsigned char 
 
    font->ftGlyphRenderFlags = GLYPH_RENDER_FLAGS;
 
+   // A scalable face can also carry embedded bitmap strikes. FreeType returns
+   // one of those for the strike sizes it has, and they are 1 bit per pixel,
+   // which the grayscale raster below cannot take (it asserts GRAY) - and their
+   // metrics come from the strike while the advance comes from the outline.
+   // Render the outline instead. A face whose glyphs are only bitmaps (a color
+   // emoji face) is not scalable and keeps using its bitmaps.
+   if( FT_IS_SCALABLE( font->font))
+      font->ftGlyphRenderFlags |= FT_LOAD_NO_BITMAP;
+
    // cleartype check
    if( context->params.pixelsize == 4)
    {
