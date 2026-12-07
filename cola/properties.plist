@@ -27,8 +27,8 @@
       {
          domain="github";
          name="src/stb_image_resize2.h";
-         repo="stb";
-         url="https://raw.githubusercontent.com/nothings/stb";
+         repo="stb_image_resize";
+         url="https://raw.githubusercontent.com/nothings/stb_image_resize";
          user="nothings";
       },
       {

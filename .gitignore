@@ -80,3 +80,4 @@ FEATURE-*.md
 HARFBUZZ-TODO.md
 demo/gradient-stops.png
 android/screenshots/
+core.*

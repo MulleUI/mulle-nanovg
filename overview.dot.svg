@@ -34,7 +34,7 @@
 <g id="node3" class="node">
 <title>stb_image.h</title>
 <g id="a_node3"><a xlink:href="https://raw.githubusercontent.com/nothings/stb" xlink:title="stb_image.h">
-<polygon fill="lightgrey" stroke="black" points="240.25,-36 138,-36 138,0 240.25,0 240.25,-36"/>
+<polygon fill="yellow" stroke="black" points="240.25,-36 138,-36 138,0 240.25,0 240.25,-36"/>
 <text xml:space="preserve" text-anchor="middle" x="189.12" y="-13.32" font-family="Times,serif" font-size="14.00">stb_image.h</text>
 </a>
 </g>
@@ -48,8 +48,8 @@
 <!-- stb_image_resize2.h -->
 <g id="node4" class="node">
 <title>stb_image_resize2.h</title>
-<g id="a_node4"><a xlink:href="https://raw.githubusercontent.com/nothings/stb" xlink:title="stb_image_resize2.h">
-<polygon fill="lightgrey" stroke="black" points="419.5,-36 258.75,-36 258.75,0 419.5,0 419.5,-36"/>
+<g id="a_node4"><a xlink:href="https://raw.githubusercontent.com/nothings/stb_image_resize" xlink:title="stb_image_resize2.h">
+<polygon fill="yellow" stroke="black" points="419.5,-36 258.75,-36 258.75,0 419.5,0 419.5,-36"/>
 <text xml:space="preserve" text-anchor="middle" x="339.12" y="-13.32" font-family="Times,serif" font-size="14.00">stb_image_resize2.h</text>
 </a>
 </g>
@@ -64,7 +64,7 @@
 <g id="node5" class="node">
 <title>stb_truetype.h</title>
 <g id="a_node5"><a xlink:href="https://raw.githubusercontent.com/nothings/stb" xlink:title="stb_truetype.h">
-<polygon fill="lightgrey" stroke="black" points="558.25,-36 438,-36 438,0 558.25,0 558.25,-36"/>
+<polygon fill="yellow" stroke="black" points="558.25,-36 438,-36 438,0 558.25,0 558.25,-36"/>
 <text xml:space="preserve" text-anchor="middle" x="498.12" y="-13.32" font-family="Times,serif" font-size="14.00">stb_truetype.h</text>
 </a>
 </g>
