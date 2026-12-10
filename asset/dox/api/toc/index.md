@@ -16,6 +16,9 @@ Key features beyond upstream NanoVG:
 - Low-level font and texture handle access
 - Framebuffer support across all backends
 - ReadPixels support
+- Arbitrary-shape path clipping (`nvgClipPath`/`nvgResetClipPath`) via a mask texture
+- Multi-stop gradients (`nvgCreateGradientLUT`/`nvgLinearGradientLUT`)
+- Nested frames for render-target switching (`nvgPush`/`nvgPop`)
 
 Depends on `mulle-freetype` for font rendering (stb_truetype is included but not the default).
 
@@ -25,7 +28,7 @@ Depends on `mulle-freetype` for font rendering (stb_truetype is included but not
 The API mirrors the HTML5 Canvas: `nvgBeginPath()` clears paths, shape functions define the path, `nvgFill()` or `nvgStroke()` renders it. State (transforms, colors, fonts) is managed via `nvgSave()`/`nvgRestore()` stack.
 
 ### Frame-Based Rendering
-All drawing must occur between `nvgBeginFrame()` and `nvgEndFrame()`. Geometry is buffered and flushed in `nvgEndFrame()`. Use `nvgChangeFrame()` to flush and change viewport mid-frame (useful for FBO rendering). `nvgFlushFrame()` flushes without discarding font cache. `nvgCancelFrame()` aborts the current frame.
+All drawing must occur between `nvgBeginFrame()` and `nvgEndFrame()`. Geometry is buffered and flushed in `nvgEndFrame()`. Use `nvgChangeFrame()` to flush and change viewport mid-frame (useful for FBO rendering). `nvgFlushFrame()` flushes without discarding font cache. `nvgCancelFrame()` aborts the current frame. `nvgPush()`/`nvgPop()` save the current frame and start a clean one for another render target without flushing (nestable, see Section 3.1).
 
 ### Context Types
 Three `NVGcontextType` variants:
@@ -91,6 +94,7 @@ struct NVGpaint {
    int image;
    int clearType;
    int isEmoji;
+   int gradientImage;   // 1D LUT texture for multi stop gradients, 0 if unused
 };
 ```
 Returned by paint constructors, set via `nvgFillPaint()`/`nvgStrokePaint()`.
@@ -101,7 +105,10 @@ NVGpaint nvgLinearGradient(NVGcontext* ctx, float sx, float sy, float ex, float 
 NVGpaint nvgBoxGradient(NVGcontext* ctx, float x, float y, float w, float h, float r, float f, NVGcolor icol, NVGcolor ocol);
 NVGpaint nvgRadialGradient(NVGcontext* ctx, float cx, float cy, float inr, float outr, NVGcolor icol, NVGcolor ocol);
 NVGpaint nvgImagePattern(NVGcontext* ctx, float ox, float oy, float ex, float ey, float angle, int image, float alpha);
+NVGpaint nvgLinearGradientLUT(NVGcontext* ctx, float sx, float sy, float ex, float ey, int lutImage);
+int     nvgCreateGradientLUT(NVGcontext* ctx, const NVGcolor* colors, const float* stops, int nstops, int width);
 ```
+`nvgCreateGradientLUT()` creates a `width x 1` premultiplied gradient lookup-table image for multi-stop gradients (deleted with `nvgDeleteImage()`); `colors` and `stops` hold `nstops` entries, stops sorted ascending and covering 0.0–1.0. `nvgLinearGradientLUT()` builds a linear gradient from such a LUT image.
 
 ---
 #### `struct NVGglyphPosition`
@@ -142,6 +149,7 @@ struct NVGtextAttribute {
 struct NVGscissor {
    float xform[6];
    float extent[2];
+   int clipImage;   // 0: no path clip, otherwise the image id of the clip mask texture
 };
 ```
 
@@ -188,6 +196,7 @@ struct NVGparams {
    void (*renderFill)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, const float* bounds, const NVGpath* paths, int npaths);
    void (*renderStroke)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, float strokeWidth, const NVGpath* paths, int npaths);
    void (*renderTriangles)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe);
+   void (*renderClipMask)(void* uptr, int image, int previous, const float* bounds, const NVGpath* paths, int npaths);
    void (*renderDelete)(void* uptr);
    int (*renderDefineTexture)(void* uptr, int w, int h, int type, int flags, void *texture);
    int (*renderForgetTexture)(void* uptr, int image);
@@ -195,7 +204,7 @@ struct NVGparams {
    int (*renderValidatePaintTexture)(void* uptr, int image);
 };
 ```
-Used to construct a `NVGcontext` with `nvgCreateInternal()`. Backends fill this struct.
+Used to construct a `NVGcontext` with `nvgCreateInternal()`. Backends fill this struct. `renderClipMask` is optional: when `NULL`, `nvgClipPath()` does nothing.
 
 ---
 #### Context Lifecycle
@@ -213,7 +222,10 @@ void nvgCancelFrame(NVGcontext* ctx);
 void nvgChangeFrame(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio);
 void nvgFlushFrame(NVGcontext* ctx);
 void nvgEndFrame(NVGcontext* ctx);
+void nvgPush(NVGcontext* ctx, float windowWidth, float windowHeight, float devicePixelRatio);
+void nvgPop(NVGcontext* ctx);
 ```
+`nvgPush()`/`nvgPop()` save the current frame and start a clean frame for another render target, keeping the state stack, viewport, device pixel ratio, draw counters and current path. Nestable up to `NVG_MAX_FRAMES` (16) levels; requires an active frame and must be paired with `nvgPop()`, which ends the current frame and reinstates the pushed frame (no flush, no font atlas pruning — the outer `nvgEndFrame()` does that).
 
 #### State Management
 ```c
@@ -300,7 +312,7 @@ void nvgImageTextureInfo(NVGcontext* ctx, int image, int *imageFlags, int *type,
 void nvgForgetImageTexture(NVGcontext* ctx, int image);
 ```
 
-`NVGimageFlags`: `NVG_IMAGE_GENERATE_MIPMAPS`, `NVG_IMAGE_REPEATX`, `NVG_IMAGE_REPEATY`, `NVG_IMAGE_FLIPY`, `NVG_IMAGE_PREMULTIPLIED`, `NVG_IMAGE_NEAREST`, `NVG_IMAGE_MSAA`, `NVG_IMAGE_RBO_LESS`, `NVG_IMAGE_RENDER_TARGET`.
+`NVGimageFlags`: `NVG_IMAGE_GENERATE_MIPMAPS`, `NVG_IMAGE_REPEATX`, `NVG_IMAGE_REPEATY`, `NVG_IMAGE_FLIPY`, `NVG_IMAGE_PREMULTIPLIED`, `NVG_IMAGE_NEAREST`, `NVG_IMAGE_MSAA`, `NVG_IMAGE_RBO_LESS`, `NVG_IMAGE_STENCIL_LESS` (alias of `NVG_IMAGE_RBO_LESS`), `NVG_IMAGE_RENDER_TARGET`, `NVG_IMAGE_DEPTH` (`nvgluCreateFramebuffer`: attach a depth renderbuffer).
 
 #### Scissoring
 ```c
@@ -310,6 +322,13 @@ void nvgResetScissor(NVGcontext* ctx);
 void nvgGetScissor(NVGcontext* ctx, NVGscissor *scissor);
 void nvgSetScissor(NVGcontext* ctx, NVGscissor *scissor);
 ```
+
+#### Path Clipping
+```c
+void nvgClipPath(NVGcontext* ctx);
+void nvgResetClipPath(NVGcontext* ctx);
+```
+`nvgClipPath()` clips subsequent drawing to the current path, which is filled (without anti-aliasing) into a mask texture so the clip can be any shape. The mask lasts until the end of the frame; `nvgSave()`/`nvgRestore()` restore it. Backends without the optional `renderClipMask` callback ignore it.
 
 #### Paths
 ```c
@@ -581,7 +600,7 @@ void nvgluBindDrawFramebuffer(NVGframebuffer fb);
 void nvgluClearWithColor(NVGcontext* ctx, NVGcolor color);
 void glnvgReadPixels(NVGcontext* ctx, NVGframebuffer fb, int x, int y, int width, int height, void* data);
 ```
-Internal struct: `NVGLUframebuffer { NVGcontext* ctx; GLuint fbo; GLuint rbo; GLuint texture; int image; }`.
+Internal struct: `NVGLUframebuffer { NVGcontext* ctx; GLuint fbo; GLuint rbo; GLuint depthRbo; GLuint texture; int image; }`. `depthRbo` is created only when `NVG_IMAGE_DEPTH` is passed to `nvgluCreateFramebuffer()`.
 
 #### `nanovg_rlgl_utils.h` — rlgl FBO helpers
 ```c
