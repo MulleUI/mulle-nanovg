@@ -1,6 +1,7 @@
 ## 0.2.0
 
 
+
 * API reference now covers `nvgClipPath`/`nvgResetClipPath` for arbitrary-shape clipping via a mask texture
 * documents `nvgCreateGradientLUT`/`nvgLinearGradientLUT` for multi-stop gradients and the new `gradientImage` field in `NVGpaint`
 * documents `nvgPush`/`nvgPop` for nestable render-target switching without flushing
