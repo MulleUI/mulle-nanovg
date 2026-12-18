@@ -31,7 +31,6 @@ export MULLE_CRAFT_TOOLCHAIN__ANDROID="toolchain--linux-android--aarch64-linux-a
 #
 #
 #
-export MULLE_CRAFT_CROSS_COMPILER_ROOT__ANDROID="/home/src/.android-ndk-download/android-ndk-r29"
 
 
 #
